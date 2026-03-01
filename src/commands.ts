@@ -63,6 +63,17 @@ export const commandSchema = z.discriminatedUnion('action', [
     params: z.object({ color: z.string() }),
   }),
   z.object({
+    action: z.literal('measure_distance'),
+    params: z.object({
+      residueA: z.string().describe('Residue spec: chain + number, e.g. "A 45"'),
+      residueB: z.string().describe('Residue spec: chain + number, e.g. "A 120"'),
+    }),
+  }),
+  z.object({
+    action: z.literal('measure_distances'),
+    params: z.object({}).optional(),
+  }),
+  z.object({
     action: z.literal('reset_view'),
     params: z.object({}).optional(),
   }),

@@ -9,6 +9,10 @@ import {
   type StructureSelectionQuery,
 } from 'molstar/lib/mol-plugin-state/helpers/structure-selection-query';
 import { StructureSelection } from 'molstar/lib/mol-model/structure/query/selection';
+import { StructureQuery } from 'molstar/lib/mol-model/structure/query/query';
+import { StructureElement } from 'molstar/lib/mol-model/structure/structure/element';
+import { StructureProperties } from 'molstar/lib/mol-model/structure/structure/properties';
+import { Unit } from 'molstar/lib/mol-model/structure/structure/unit';
 import { Task } from 'molstar/lib/mol-task';
 import { setStructureOverpaint } from 'molstar/lib/mol-plugin-state/helpers/structure-overpaint';
 import { PluginCommands } from 'molstar/lib/mol-plugin/commands';
@@ -18,22 +22,59 @@ import { parseColor } from './commands';
 
 export type PluginRef = PluginContext;
 
-const PRESET_SELECTION: Record<string, StructureSelectionQuery> = {
-  helix: StructureSelectionQueries.helix,
-  helices: StructureSelectionQueries.helix,
-  'alpha helix': StructureSelectionQueries.helix,
-  'alpha helices': StructureSelectionQueries.helix,
-  beta: StructureSelectionQueries.beta,
-  'beta sheets': StructureSelectionQueries.beta,
-  sheet: StructureSelectionQueries.beta,
-  cysteines: ResidueQuery([['CYS'], 'Cysteine'], 'Residue', 100),
-  cysteine: ResidueQuery([['CYS'], 'Cysteine'], 'Residue', 100),
-  protein: StructureSelectionQueries.protein,
-  ligand: StructureSelectionQueries.ligand,
-  water: StructureSelectionQueries.water,
-  polymer: StructureSelectionQueries.polymer,
-  all: StructureSelectionQueries.all,
-};
+/** Canonical amino acids: [code, name, plural form] */
+const CANONICAL_AMINO_ACIDS: [string, string, string][] = [
+  ['ALA', 'Alanine', 'alanines'],
+  ['ARG', 'Arginine', 'arginines'],
+  ['ASN', 'Asparagine', 'asparagines'],
+  ['ASP', 'Aspartic acid', 'aspartic acids'],
+  ['CYS', 'Cysteine', 'cysteines'],
+  ['GLN', 'Glutamine', 'glutamines'],
+  ['GLU', 'Glutamic acid', 'glutamic acids'],
+  ['GLY', 'Glycine', 'glycines'],
+  ['HIS', 'Histidine', 'histidines'],
+  ['ILE', 'Isoleucine', 'isoleucines'],
+  ['LEU', 'Leucine', 'leucines'],
+  ['LYS', 'Lysine', 'lysines'],
+  ['MET', 'Methionine', 'methionines'],
+  ['PHE', 'Phenylalanine', 'phenylalanines'],
+  ['PRO', 'Proline', 'prolines'],
+  ['SER', 'Serine', 'serines'],
+  ['THR', 'Threonine', 'threonines'],
+  ['TRP', 'Tryptophan', 'tryptophans'],
+  ['TYR', 'Tyrosine', 'tyrosines'],
+  ['VAL', 'Valine', 'valines'],
+];
+
+function buildPresetSelection(): Record<string, StructureSelectionQuery> {
+  const map: Record<string, StructureSelectionQuery> = {
+    helix: StructureSelectionQueries.helix,
+    helices: StructureSelectionQueries.helix,
+    'alpha helix': StructureSelectionQueries.helix,
+    'alpha helices': StructureSelectionQueries.helix,
+    beta: StructureSelectionQueries.beta,
+    'beta sheets': StructureSelectionQueries.beta,
+    sheet: StructureSelectionQueries.beta,
+    protein: StructureSelectionQueries.protein,
+    ligand: StructureSelectionQueries.ligand,
+    water: StructureSelectionQueries.water,
+    polymer: StructureSelectionQueries.polymer,
+    all: StructureSelectionQueries.all,
+  };
+  for (const [code, name, plural] of CANONICAL_AMINO_ACIDS) {
+    const q = ResidueQuery([[code], name], 'Residue', 100);
+    map[code] = q;
+    map[code.toLowerCase()] = q;
+    map[name.toLowerCase()] = q;
+    map[plural] = q;
+  }
+  return map;
+}
+
+const PRESET_SELECTION = buildPresetSelection();
+
+/** Match 3–4 letter residue codes (e.g. MSE, PTR) for unnatural residues */
+const RESIDUE_CODE_REGEX = /^[A-Z0-9]{2,4}$/i;
 
 function getCurrentStructureRef(plugin: PluginContext) {
   const structures = plugin.managers.structure.hierarchy.current.structures;
@@ -104,9 +145,14 @@ export async function runCommand(
           return;
         }
         const usePreset = queryType === 'preset' || preset != null;
-        const key = (preset ?? query ?? '').toString().toLowerCase().trim();
-        if (usePreset || key) {
-          const selQuery = PRESET_SELECTION[key];
+        const rawKey = (preset ?? query ?? '').toString().trim();
+        const key = rawKey.toLowerCase();
+        if (usePreset || rawKey) {
+          let selQuery = PRESET_SELECTION[key];
+          if (!selQuery && RESIDUE_CODE_REGEX.test(rawKey)) {
+            const code = rawKey.length <= 4 ? rawKey.toUpperCase() : rawKey;
+            selQuery = ResidueQuery([[code], code], 'Residue', 100);
+          }
           if (selQuery) {
             await awaitableSelectionQuery(plugin, 'set', selQuery);
             log(`Selected: ${key}.`);
@@ -119,7 +165,7 @@ export async function runCommand(
           log(`Selected: ${query}.`);
           return;
         }
-        log(`Unknown preset or missing query: ${key || '(none)'}. Try: helix, helices, alpha helices, beta, beta sheets, cysteines, protein, ligand, all.`, true);
+        log(`Unknown preset or missing query: ${key || '(none)'}. Try: helix, beta sheets, protein, ligand, all; or any canonical amino acid (e.g. cysteines, tryptophans, serines); or a 3-letter residue code for non-canonical (e.g. MSE, PTR).`, true);
         return;
       }
 
@@ -225,6 +271,82 @@ export async function runCommand(
             },
           });
           log(`Background set to ${command.params.color}.`);
+        }
+        return;
+      }
+
+      case 'measure_distance': {
+        const structureData = getCurrentStructureData(plugin);
+        if (!structureData) {
+          log('No structure loaded. Load a PDB first.', true);
+          return;
+        }
+        const { residueA, residueB } = command.params;
+        const queryA = compileIdListSelection(residueA.trim(), 'auth');
+        const queryB = compileIdListSelection(residueB.trim(), 'auth');
+        const selA = StructureQuery.run(queryA, structureData);
+        const selB = StructureQuery.run(queryB, structureData);
+        const lociA = StructureSelection.toLociWithSourceUnits(selA);
+        const lociB = StructureSelection.toLociWithSourceUnits(selB);
+        if (StructureElement.Loci.isEmpty(lociA)) {
+          log(`Residue not found: ${residueA}. Use format "A 45" (chain + number).`, true);
+          return;
+        }
+        if (StructureElement.Loci.isEmpty(lociB)) {
+          log(`Residue not found: ${residueB}. Use format "A 120" (chain + number).`, true);
+          return;
+        }
+        const locA = StructureElement.Loci.getFirstLocation(lociA);
+        const locB = StructureElement.Loci.getFirstLocation(lociB);
+        if (!locA || !locB) {
+          log('Could not get positions for distance.', true);
+          return;
+        }
+        const dist = StructureElement.Location.distance(locA, locB);
+        const distStr = dist.toFixed(2);
+        log(`Distance ${residueA} — ${residueB}: ${distStr} Å`);
+        return;
+      }
+
+      case 'measure_distances': {
+        const structureData = getCurrentStructureData(plugin);
+        if (!structureData) {
+          log('No structure loaded. Load a PDB first.', true);
+          return;
+        }
+        const loci = plugin.managers.structure.selection.getLoci(structureData);
+        if (loci.kind === 'empty-loci') {
+          log('Nothing selected. Select residues first (e.g. tryptophans, cysteines).', true);
+          return;
+        }
+        if (StructureElement.Loci.isEmpty(loci)) {
+          log('Nothing selected. Select residues first (e.g. tryptophans, cysteines).', true);
+          return;
+        }
+        const residueLocs: { loc: StructureElement.Location; label: string }[] = [];
+        const seen = new Set<string>();
+        StructureElement.Loci.forEachLocation(loci, (l) => {
+          if (!Unit.isAtomic(l.unit)) return;
+          const ri = l.unit.residueIndex[l.element];
+          const key = `${l.unit.id}-${ri}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          const chainId = StructureProperties.chain.auth_asym_id(l);
+          const seqId = StructureProperties.residue.auth_seq_id(l);
+          residueLocs.push({
+            loc: StructureElement.Location.clone(l),
+            label: `${chainId} ${seqId}`,
+          });
+        });
+        if (residueLocs.length < 2) {
+          log(`Only ${residueLocs.length} residue(s) in selection. Select at least 2 (e.g. tryptophans).`, true);
+          return;
+        }
+        for (let i = 0; i < residueLocs.length; i++) {
+          for (let j = i + 1; j < residueLocs.length; j++) {
+            const d = StructureElement.Location.distance(residueLocs[i].loc, residueLocs[j].loc);
+            log(`Distance ${residueLocs[i].label} — ${residueLocs[j].label}: ${d.toFixed(2)} Å`);
+          }
         }
         return;
       }
