@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mol* NL Viewer — Natural language control</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="header">
+        <h1>Mol* NL Viewer</h1>
+        <p class="subtitle">Say what you want: load a PDB, select helices or cysteines, color them, show as sticks or cartoon.</p>
+      </header>
+      <div class="layout">
+        <aside class="controls">
+          <div class="input-group">
+            <label for="nl-input">Natural language</label>
+            <textarea
+              id="nl-input"
+              rows="3"
+              placeholder="e.g. Load 3PTB&#10;Color all alpha helices red&#10;Select cysteines and show as sticks in blue"
+            ></textarea>
+            <div class="actions">
+              <button type="button" id="run-btn">Run</button>
+              <span class="hint">Uses OpenAI to interpret your request.</span>
+            </div>
+          </div>
+          <div id="log" class="log"></div>
+        </aside>
+        <main class="viewer-container">
+          <div id="molstar-root"></div>
+        </main>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
